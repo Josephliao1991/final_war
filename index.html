@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Final War v2026.08.30.012</title>
+<title>Final War v2026.08.30.034</title>
 <style>
   :root{
     --ink:#0f1b2d; --sky:#dff1ff; --blue:#2f6df6; --red:#e23b3b; --gold:#ffd23f; --cyan:#3ff2ff;
@@ -56,6 +56,11 @@
   .rec{background:#f3f6fb;border-radius:12px;padding:10px 4px;text-align:center;min-width:0}
   .rec span{display:block;font-size:10px;font-weight:800;letter-spacing:.02em;color:#8a97ab;white-space:nowrap}
   .rec b{display:block;margin-top:4px;font-size:15px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tabs{display:flex;gap:6px;margin-top:12px;background:#eef2f8;border-radius:12px;padding:4px}
+  .tab{flex:1;border:0;border-radius:9px;padding:9px 4px;font:800 13px inherit;background:transparent;color:#4a5a70;cursor:pointer}
+  .tab.on{background:#fff;color:var(--blue);box-shadow:0 2px 6px rgba(0,0,0,.08)}
+  .tab.locked{color:#b6bfcc;cursor:not-allowed}
+  .tab:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
   .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:8px;padding:2px}
   .cell{border:0;border-radius:9px;aspect-ratio:1.6;width:100%;min-width:0;font:800 14px inherit;padding:0;margin:0;box-shadow:none;line-height:1;background:#e8eef8;color:var(--ink);cursor:pointer}
   .cell.done{background:#d5e6ff;color:#1e4fc2}
@@ -105,9 +110,10 @@
     <div class="ver" id="ver2"></div>
     <div class="record">
       <div class="rec"><span>本關最高分</span><b id="recBest">—</b></div>
-      <div class="rec"><span>已通關</span><b id="recCleared">0 / 25</b></div>
+      <div class="rec"><span>本階級已通關</span><b id="recCleared">0 / 25</b></div>
       <div class="rec"><span>全關卡累計</span><b id="recTotal">0</b></div>
     </div>
+    <div class="tabs" id="tabs"></div>
     <div class="pick"><span>選擇關卡</span><b id="pickName">LV 1</b></div>
     <div class="grid" id="grid"></div>
     <button id="btnStart">開始</button>
@@ -121,6 +127,7 @@
       <div><i style="background:#e23b3b">−N</i>減益門：減少 N 名士兵。用子彈打它，數字會回升，最多打到 +5</div>
       <div><i style="background:#222">輪胎</i>輪胎牆打爆才給獎勵：雷射（傷害 ×3）或射速加成</div>
       <div><i style="background:#7b3fe4">中B</i>中 Boss 在關卡中段出現，貼上後每秒揮拳打掉 5 人（Boss 15 人）</div>
+      <div><i style="background:#5a6a80">26+</i>26 關起：伏擊（紅軍近距離現身）、雙線（左右輸送帶二選一）、補給線（靠輪胎成長）、雙頭（兩隻中 Boss）、終局</div>
       <div><i style="background:#e23b3b">HP</i>紅兵每人 1 滴血，碰到藍兵一換一；輪胎有血量，碰到會折損士兵</div>
     </div>
     <button id="btnHowClose">知道了</button>
@@ -153,7 +160,7 @@
      tire/boss: 同樣用 ratio
    相同 seed → 相同關卡；不同 seed → 同一套規則的變體。
    ============================================================ */
-const VERSION = 'v2026.08.30.012';   // 版本號：vYYYY.MM.DD.流水號，日期為改版日，流水號一路遞增不重置
+const VERSION = 'v2026.08.30.034';   // 版本號：vYYYY.MM.DD.流水號，日期為改版日，流水號一路遞增不重置
 /* ============================================================
    DEBUG 總開關：true = 開發測試模式，false = 正式版
    控制：全關卡解鎖、HUD 即時 D/效能數據、畫面錯誤框、結算畫面的「複製 D 值紀錄」按鈕
@@ -163,7 +170,7 @@ try { DEBUG = localStorage.getItem('finalWar.debug') === '1'; } catch (e) {}
 // 隱藏開關：在「選擇關卡」畫面連續點右邊藍兵 6 下、再連續點左邊紅兵 4 下 → 切換 DEBUG（每下間隔 1.5 秒內）
 const BRIDGE_HALF = 4.2;        // 橋面半寬
 const GATE_X = 3.0;             // 輸送帶中心
-const MAX_LEN = 420;            // 橋面幾何長度（所有關卡上限）
+const MAX_LEN = 480;            // 橋面幾何長度（所有關卡上限；Boss 前補門會把 Boss 往後推，要留餘量）
 const MAX_SOLDIERS = 400;       // 藍軍人數不設玩法上限，只受繪製池（400 個 instance）限制
 const MAX_GATE_ADD = 5;         // 增益門 +N 的上限（+1～+5）
 const DEBUFF_MIN = 20;          // 減益門最小值：-20 起跳
@@ -174,8 +181,13 @@ const BASE_RATE = 2;            // 起始射速：每秒 2 輪
 function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
 
 // 100 關：所有參數都是關卡進度 t (0→1) 的函數，前段緩、後段陡
-const TOTAL_LEVELS = 25;
+const TOTAL_LEVELS = 50;
 const LEVELS_PER_TIER = 5;
+const BASE_LEVELS = 25;            // 1～25 是原本校準好的曲線；26～50 靠新機制加難，D 值不再往下壓
+// 選關頁籤：每 25 關一個階級。之後新增關卡就在這裡加名字（TOTAL_LEVELS 跟著 +25）
+const LEVELS_PER_RANK = 25;
+const RANK_NAMES = ['二等兵', '一等兵'];
+const RANKS = RANK_NAMES.map((name, i) => ({ name, from:i * LEVELS_PER_RANK + 1, to:Math.min(TOTAL_LEVELS, (i + 1) * LEVELS_PER_RANK) }));
 const TIERS = [
   // rhythm：每波 D = base + swing × rhythm[i]。負得越深，那一波越接近或低於 1（必須換人）
   { name:'新兵',   pattern:['gate','enemy','gate','tire','gate','enemy'],                                     rhythm:[+1, 0, -1, +0.5, -1, 0, +1, -0.5] },
@@ -183,114 +195,237 @@ const TIERS = [
   { name:'輪胎陣', pattern:['gate','tire','enemy','gate','tire','gate','enemy','enemy'],                        rhythm:[+0.5, -1, -1.5, +1, -1, -2, 0, -1] },
   { name:'夾擊',   pattern:['gate','enemy','enemy','gate','enemy','tire','gate','enemy','enemy'],               rhythm:[0, -1, -2, +0.5, -1.5, -2, 0, -1] },
   { name:'終戰',   pattern:['gate','enemy','enemy','gate','enemy','tire','gate','enemy','enemy','tire','gate','enemy'], rhythm:[-0.5, -1.5, -2, 0, -2, -2.5, -1, -2] },
+  // 26～50：每個階段引入一個新機制（mech），D 值維持在 1.35～1.8 當底
+  { name:'伏擊',   mech:'ambush', pattern:['gate','enemy','gate','enemy','enemy','tire','gate','enemy','enemy'],                     rhythm:[+0.5, -1, 0, -1.5, +0.5, -1, -2, 0] },
+  { name:'雙線',   mech:'dual',   pattern:['gate','enemy','enemy','gate','tire','enemy','gate','enemy','enemy','gate'],              rhythm:[0, -1, -1.5, +0.5, -1, -2, 0, -1] },
+  { name:'補給線', mech:'supply', pattern:['gate','tire','enemy','enemy','tire','gate','enemy','tire','enemy','enemy'],              rhythm:[0, -1, -2, 0, -1.5, -2, -1, -1] },
+  { name:'雙頭',   mech:'twin',   pattern:['gate','enemy','enemy','gate','enemy','tire','gate','enemy','enemy','gate','enemy'],      rhythm:[-0.5, -1.5, -2, 0, -2, -1, -1.5, -2] },
+  { name:'終局',   mech:'final',  pattern:['gate','enemy','enemy','gate','enemy','tire','gate','enemy','enemy','tire','gate','enemy'], rhythm:[-1, -1.5, -2, -1, -2, -2, -1.5, -2] },
 ];
 const lerp = (a, b, t) => a + (b - a) * t;
 function getLevel(n) {
   // 難度進度 t：第 1～5 關維持原本平緩的起步；第 6 關起直接從「原第 21 關」的難度出發，一路升到第 25 關
-  const tOf = (k) => (k - 1) / (TOTAL_LEVELS - 1);
+  const tOf = (k) => (k - 1) / (BASE_LEVELS - 1);
   const EASY_LEVELS = 5, JUMP_TO = 21;
-  const t = n <= EASY_LEVELS ? tOf(n) : lerp(tOf(JUMP_TO) + 0.05, 1, (n - EASY_LEVELS - 1) / (TOTAL_LEVELS - EASY_LEVELS - 1));   // 第 6 關起再往上壓一點
-  const d = t * t * 0.6 + t * 0.4;               // 難度曲線
+  const nb = Math.min(n, BASE_LEVELS);
+  let t = nb <= EASY_LEVELS ? tOf(nb) : lerp(tOf(JUMP_TO) + 0.05, 1, (nb - EASY_LEVELS - 1) / (BASE_LEVELS - EASY_LEVELS - 1));   // 第 6 關起再往上壓一點
+  let d = t * t * 0.6 + t * 0.4;               // 難度曲線
+  // 26～50：d 從「第 20 關」的水準重新起跑再爬回 1（每個新機制導入時給一點喘息）；u 是 26～50 的整體進度
+  const u = n > BASE_LEVELS ? (n - BASE_LEVELS - 1) / (TOTAL_LEVELS - BASE_LEVELS - 1) : 0;
+  if (n > BASE_LEVELS) { const k = ((n - BASE_LEVELS - 1) % LEVELS_PER_TIER) / (LEVELS_PER_TIER - 1); d = lerp(0.8, 1, k); t = 1; }
   const tier = TIERS[Math.min(TIERS.length - 1, Math.floor((n - 1) / LEVELS_PER_TIER))];
+  const mech = tier.mech || null, fin = mech === 'final';
   return {
-    id:n, name:`${tier.name} ${((n - 1) % LEVELS_PER_TIER) + 1}`, seed:1000 + n * 13,
+    id:n, name:`${tier.name} ${((n - 1) % LEVELS_PER_TIER) + 1}`, seed:1000 + n * 13, mech,
     length:Math.round(lerp(140, 380, t)),
     speed:8,                                    // 前進速度所有關卡固定
     pattern:tier.pattern,
-    spacing:{ min:lerp(12, 7, t), max:lerp(15, 9, t) },
-    gate:{ addBase:1, addGrowth:+lerp(1.3, 1.18, t).toFixed(3),
-           debuffChance:+lerp(0.05, 0.35, d).toFixed(2), debuffRatio:+lerp(0.6, 1.2, d).toFixed(2) },   // debuffRatio = 需要幾個接觸窗口的子彈才能打平
+    spacing:{ min:lerp(12, 7, t) - u * 1.0, max:lerp(15, 9, t) - u * 1.5 },   // 26～50 事件更密
+    gate:{ addBase:1, addGrowth:+lerp(1.3, 1.18, t).toFixed(3), maxAdd: mech === 'supply' ? 3 : MAX_GATE_ADD,
+           debuffChance:+lerp(0.05, 0.35, d).toFixed(2), debuffRatio:+lerp(0.6, 1.2, d).toFixed(2),   // debuffRatio = 需要幾個接觸窗口的子彈才能打平
+           debuffMin: fin ? 40 : DEBUFF_MIN,
+           // 雙線：左右各一條輸送帶，門成對出現（一邊好一邊壞 / 一邊大一邊小）
+           dual: mech === 'dual' || fin, dualChance: mech === 'dual' ? 0.7 : fin ? 0.5 : 0 },
     // 難度值 D = (人數×射速×傷害×2.7秒) ÷ 敵人血量。>10 超簡單、≈5 中等、≈1 困難（沒有失誤空間）
     // base 是這關的平均 D，swing 是每一波上下擺動的幅度，rhythm 決定擺動順序（交叉配置鬆/緊）
-    difficulty:{ base:+lerp(10, 1.35, d).toFixed(2), swing:+lerp(3, 0.7, d).toFixed(2), rhythm:tier.rhythm },
-    enemy:{ pairChance:+lerp(0.05, 0.85, d).toFixed(2), spread:+lerp(1.8, 3.0, t).toFixed(2), charge:3 },   // 紅軍衝鋒速度所有關卡固定
-    tire:{ dMult:0.8, weaponAt:+lerp(0.5, 0.3, t).toFixed(2), rateVal:25 },   // 輪胎獎勵：雷射出現的進度、射速加成 %
+    difficulty:{ base: n > BASE_LEVELS ? +lerp(1.8, 1.45, u).toFixed(2) : +lerp(10, 1.35, d).toFixed(2), swing: n > BASE_LEVELS ? +lerp(0.5, 0.15, u).toFixed(2) : +lerp(3, 0.7, d).toFixed(2), rhythm:tier.rhythm },   // 26+ 底線留 1.45：漏一個增益還撐得住
+    enemy:{ pairChance:+lerp(0.05, 0.85, d).toFixed(2), spread:+lerp(1.8, 3.0, t).toFixed(2), charge:3,   // 紅軍衝鋒速度所有關卡固定
+            // 伏擊：部分敵群在 20 單位處才現身（反應時間 2.7s → 1.8s）。伏擊階段 45%，終局 30%
+            ambushChance: mech === 'ambush' ? 0.45 : fin ? 0.3 : 0, ambushDist:20 },
+    tire:{ dMult: mech === 'supply' ? 1.0 : 0.8, weaponAt:+lerp(0.5, 0.3, t).toFixed(2), rateVal: mech === 'supply' ? 30 : 25, edge: mech === 'supply' || fin },   // 補給線：輪胎更厚、擺在走道邊緣、射速獎勵更大
     // Boss 血量 = 接近時能打掉的 + 對峙預算。對峙預算 = 玩家人數 × budget ÷ 每拳人數 秒的火力：
     // budget 0.6 代表「照設計走，對峙會損失六成的人」。每秒一拳，Boss 15 人、中 Boss 5 人
-    boss:{ punch:15, budget:+lerp(0.5, 1.2, d).toFixed(2), minStandoff:+lerp(0.5, 2.2, d).toFixed(1) },   // 對峙至少這麼久（人少時 budget 算出來會太短）
+    boss:{ punch: fin ? 20 : 15, budget: n > BASE_LEVELS ? +lerp(0.8, 1.0, u).toFixed(2) : +lerp(0.5, 1.2, d).toFixed(2), minStandoff: n > BASE_LEVELS ? +lerp(2.2, 3.0, u).toFixed(1) : +lerp(0.5, 2.2, d).toFixed(1) },   // 對峙至少這麼久（人少時 budget 算出來會太短）
     // 中 Boss：從第 3 關起在關卡中段出現；第 13 關起有兩隻
-    miniboss:{ at: n < 3 ? [] : d < 0.5 ? [0.5] : [0.4, 0.72], punch:5, budget:+lerp(0.2, 0.5, d).toFixed(2) },
+    // 雙頭：中 Boss 兩隻一起登場（一左一右），Boss 前再多一隻守門
+    miniboss:{ at: n < 3 ? [] : d < 0.5 ? [0.5] : (mech === 'twin' || fin) ? [0.4, 0.72, 0.9] : [0.4, 0.72], punch:5, budget: (mech === 'twin' || fin) ? +lerp(0.5, 0.6, u).toFixed(2) : n > BASE_LEVELS ? +lerp(0.3, 0.45, u).toFixed(2) : +lerp(0.2, 0.5, d).toFixed(2), minSquad: (mech === 'twin' || fin) ? 3 : n > BASE_LEVELS ? 4 : 3,   // 雙頭/終局補門太多會把隊伍灌肥，回到 3 拳   // 26+ 中 Boss 前至少 4 拳厚度，預算也收斂（保留餘裕）
+               twin: mech === 'twin' || fin },
   };
+}
+
+/* ============================================================
+   TUNING — 產生器的「校準常數」（實測得來，對所有關卡一致；描述遊戲實際怎麼跑，不是關卡設計）
+   關卡設計改 getLevel / TIERS；只有新增機制或實測證明模型有偏差時才動這裡。
+   每個值的來源請對照 FINAL_WAR_DEV.md 第 3 節。
+   ============================================================ */
+const TUNING = {
+  window: 2.7,            // 檢視窗口（秒）＝ 射程 30 ÷ (前進 8 + 衝鋒 3)：敵人血量 = 窗口輸出 ÷ D
+  approach: 3.0,          // Boss 從露臉到貼上，隊伍能打的秒數（實測 2.5～4.0，取保守值）
+  hpMin: 4,               // 任何敵群 / 輪胎的最小血量（人少時取整誤差大）
+  opening: 0.3,           // 關卡前 30% 是開場緩衝
+  rampFrom: 0.35,         // 開場緩衝起點：血量 / 雙群 / 減益門比例從 35% 漸升到 100%
+  debuffStartAt: 0.5,     // 減益門從開場緩衝的一半（15%）之後才會出現
+  startZ: -16,            // 第一個事件的位置
+  bossGap: 18,            // 事件鋪到 Boss 前 18 單位為止
+  firstGates: 2,          // 每關前兩個事件固定是門
+  gate: {
+    bulletsPerVolley: 14, // 每輪齊射最多幾顆子彈（減益門數值 = 整個窗口的子彈數）
+    debuffSeconds: 2.5,   // 減益門 = 幾秒的子彈數 × debuffRatio
+    dualBadChance: 0.6,   // 雙線：另一側是減益門的機率（否則是小 +門）
+    dualSmallFactor: 0.4, // 雙線：小 +門 = 好門 × 0.4
+    dualTakeRate: 0.85,   // 雙線：估算假設玩家拿到 85% 的好門
+    dualSameSide: 0.6,    // 雙線：好門有 60% 機率跟上一對同側
+  },
+  enemy: {
+    pairSplit: 2,         // 雙群：兩群合計 = 該波血量，各佔 1/2
+    pairZGap: 5,          // 雙群第二群往後 5 單位
+  },
+  tire: {
+    enemyGap: 6,          // 前一波是敵群時，輪胎多留 6 單位
+    rewardDelay: 18,      // 估算：輪胎獎勵延後 18 單位才算擁有
+    rewardDelayEdge: 26,  // 邊緣輪胎延後 26
+    edgeAfterGap: 8,      // 邊緣輪胎之後多留 8 單位（否則輪胎和下一道門只能拿一個）
+    edgeX: 2.2, edgeXJitter: 0.4, centerSpread: 1.8,
+  },
+  boss: {
+    preGap: 12,           // 中 Boss 出生點前留 12（對峙發生在前方，門不能卡在那裡）
+    postGap: 36,          // 中 Boss 之後留 36
+    standoffOffset: 8,    // 對峙點 = 出生點前 8 單位：扣人記在這裡、對峙段戰力算到這裡
+    quantBuffer: 0.4,     // 對峙秒數 = 整數拳 + 0.4 秒緩衝
+    maxLossFrac: 0.7,     // 拳數上限：最多損失七成的人
+    twinApproachShare: 0.35, // 雙頭：每隻只吃到 35% 的接近火力（直射只能對準一隻）
+    twinX: 1.7, twinZGap: 2, singleXSpread: 1.2,
+    makeupGateStep: 7,    // 補門間距
+    bossNeedPunches: 2, bossNeedPunchesLate: 1.5,   // Boss 前隊伍至少幾拳厚（26+ 用 late）
+    tailGapAfterMini: 36, tailGap: 8,               // Boss 補門排在最後一個事件之後的距離
+    bossPushBack: 12,     // Boss 跟著補門往後推
+    hpVsMaxEnemy: 1.2,    // Boss 至少比最強敵群厚 20%
+  },
+  /* 已釋出關卡（1～25，v2026.08.30.012）用的模型設定。這些值描述「當時的產生器怎麼算」，
+     用參數覆蓋而不是保留舊程式碼；改了任何一項就等於改玩家已在玩的關卡。 */
+  profiles: {
+    released: {
+      upTo: 25,
+      approach: 3.3,            // 當時的接近窗口
+      tireRewardDelay: 14,      // 當時輪胎獎勵延後 14（不分邊緣）
+      bossModel: 'single',      // 'single'：Boss/中 Boss 用露臉戰力算整段、對峙秒數不量化、不設拳數上限、
+                                //           扣人記在出生點後 30 單位；補門從 Boss 前 18 往 Boss 排、Boss 不後推
+      standoffSnapBack: 30,
+      makeupFromBossGap: true,
+    },
+  },
+};
+// 依關卡取得生效的校準常數：released 範圍內套用覆蓋值，其餘用現行模型
+function tuningFor(cfg) {
+  const T = TUNING, pr = T.profiles.released;
+  if (cfg.id > pr.upTo) return { ...T, model:'split', ambushRoll:true, tire:{ ...T.tire }, boss:{ ...T.boss } };
+  return { ...T, model:pr.bossModel, ambushRoll:false, approach:pr.approach, standoffSnapBack:pr.standoffSnapBack, makeupFromBossGap:pr.makeupFromBossGap,
+           tire:{ ...T.tire, rewardDelay:pr.tireRewardDelay, rewardDelayEdge:pr.tireRewardDelay }, boss:{ ...T.boss } };
 }
 
 // 產生器：回傳 { events:[{z,type,...}], endZ }
 function generateLevel(cfg) {
+  const T = tuningFor(cfg), TB = T.boss, TG = T.gate, TT = T.tire, TE = T.enemy, SINGLE = T.model === 'single';
   const rnd = mulberry32(cfg.seed);
   const ev = [];
-  const APPROACH = 3.3;                 // 實測：Boss 從落地到貼上，隊伍能打約 3.3 秒的火力（Boss 走得慢，隊伍還在往前衝）
-  const WINDOW = 2.7;                   // 檢視窗口 2.7 秒（＝射程 30 ÷ (前進 8 + 衝鋒 3) 的實際接觸時間）：敵人血量 = 2.7 秒輸出 ÷ D
-  let z = -16, expected = 1, rateMult = 1, tierMult = 1, gateIdx = 0, waveIdx = 0, weaponDone = false, beat = 0;
+  const APPROACH = T.approach, WINDOW = T.window;
+  let z = T.startZ, expected = 1, rateMult = 1, tierMult = 1, gateIdx = 0, waveIdx = 0, weaponDone = false, beat = 0, lastGood = 0;
   const powerNow = () => expected * BASE_RATE * rateMult * tierMult;      // 到目前為止吃到的增益算出的每秒輸出
   // 戰力是漸進的：敵人在前方 HIT_DISTANCE 露臉時，玩家只有「已經走過」的增益。
   // 所以每個敵人用「它露臉那一刻」的戰力算，前方還沒吃到的門 / 還沒打爆的輪胎不算。
   const snaps = [{ z:0, p:powerNow(), n:expected }];                        // 戰力/人數隨 z 的變化紀錄
   const snap = (zz) => snaps.push({ z:zz, p:powerNow(), n:expected });
   const powerAt = (zE) => { const seen = zE + HIT_DISTANCE; let pw = snaps[0].p; for (const sn of snaps) if (sn.z > seen) pw = sn.p; return pw; };
-  const expectedAt = (zE) => { const seen = zE + HIT_DISTANCE; let nn = snaps[0].n; for (const sn of snaps) if (sn.z > seen) nn = sn.n; return nn; };
-  const OPENING = 0.3;
-  const ramp = (progress) => progress >= OPENING ? 1 : 0.35 + 0.65 * (progress / OPENING);   // 人少的時候血量的取整誤差很大，開場放寬更多
+  const OPENING = T.opening;
+  const ramp = (progress) => progress >= OPENING ? 1 : T.rampFrom + (1 - T.rampFrom) * (progress / OPENING);
   // 這一波的目標難度：base ± swing（依 rhythm 交叉配置），開場再放寬
   const waveD = (progress) => {
     const d = cfg.difficulty.base + cfg.difficulty.swing * cfg.difficulty.rhythm[waveIdx++ % cfg.difficulty.rhythm.length];
     return Math.max(D_FLOOR, d) / ramp(progress);
   };
-  const hpFor = (D, zE) => Math.max(4, Math.round(powerAt(zE) * WINDOW / D));
+  const hpFor = (D, zE) => Math.max(T.hpMin, Math.round(powerAt(zE) * WINDOW / D));
+  const debuffValue = (useRamp, progress) => {
+    // 減益門的數值 = 玩家「整個接觸窗口的子彈數」：每輪最多 14 顆 × 射速 × 2.5 秒。要打平它得耗掉整段火力 → 真正的取捨
+    const bulletsPerSec = Math.min(expected, TG.bulletsPerVolley) * BASE_RATE * rateMult;
+    return Math.max(cfg.gate.debuffMin, Math.round(bulletsPerSec * TG.debuffSeconds * cfg.gate.debuffRatio * (useRamp ? ramp(progress) : 1)));
+  };
   const bossZ = -cfg.length;
   let miniIdx = 0;
-  while (z > bossZ + 18) {
+  while (z > bossZ + T.bossGap) {
     const progress = -z / cfg.length;
     let type;
     if (miniIdx < cfg.miniboss.at.length && progress >= cfg.miniboss.at[miniIdx]) { type = 'miniboss'; miniIdx++; }
-    else { type = beat < 2 ? 'gate' : cfg.pattern[beat % cfg.pattern.length]; beat++; }
+    else { type = beat < T.firstGates ? 'gate' : cfg.pattern[beat % cfg.pattern.length]; beat++; }
     if (type === 'gate') {
-      if (gateIdx > 1 && progress >= OPENING * 0.5 && rnd() < cfg.gate.debuffChance * ramp(progress)) {
-        // 減益門的數值 = 玩家「整個接觸窗口的子彈數」：每輪最多 14 顆 × 射速 × 2.5 秒。
-        // 意思是要把它打成正數得耗掉整段火力，後面的敵人就沒人打 → 真正的取捨，而不是免費的 +5
-        const bulletsPerSec = Math.min(expected, 14) * BASE_RATE * rateMult;
-        const v = Math.max(DEBUFF_MIN, Math.round(bulletsPerSec * 2.5 * cfg.gate.debuffRatio * ramp(progress)));
-        ev.push({ z, type:'gate', op:'-', val:-v, D:null });   // 估算假設玩家繞開：人數不變
+      if (gateIdx > 1 && progress >= OPENING * T.debuffStartAt && rnd() < cfg.gate.debuffChance * ramp(progress)) {
+        const v = debuffValue(true, progress);
+        ev.push({ z, type:'gate', op:'-', val:-v, D:null, side:(cfg.gate.dual && rnd() < 0.5) ? -1 : 1 });   // 估算假設玩家繞開：人數不變
       } else {
-        const v = Math.min(MAX_GATE_ADD, Math.round(cfg.gate.addBase * Math.pow(cfg.gate.addGrowth, gateIdx)));
-        ev.push({ z, type:'gate', op:'+', val:v }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(z);
+        const v = Math.min(cfg.gate.maxAdd, Math.round(cfg.gate.addBase * Math.pow(cfg.gate.addGrowth, gateIdx)));
+        if (cfg.gate.dual && gateIdx > 1 && rnd() < cfg.gate.dualChance) {
+          // 雙線：左右各一道，一邊是 +v、另一邊是減益門或小很多的 +門
+          const goodSide = (lastGood && rnd() < TG.dualSameSide) ? lastGood : (rnd() < 0.5 ? 1 : -1); lastGood = goodSide;
+          ev.push({ z, type:'gate', op:'+', val:v, side:goodSide });
+          if (rnd() < TG.dualBadChance) { const bad = debuffValue(false, progress); ev.push({ z, type:'gate', op:'-', val:-bad, side:-goodSide, D:null }); }
+          else ev.push({ z, type:'gate', op:'+', val:Math.max(1, Math.round(v * TG.dualSmallFactor)), side:-goodSide });
+          expected = Math.min(MAX_SOLDIERS, expected + Math.round(v * TG.dualTakeRate)); snap(z);
+        } else { ev.push({ z, type:'gate', op:'+', val:v, side:(cfg.gate.dual && rnd() < 0.5) ? -1 : 1 }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(z); }
       }
       gateIdx++;
     } else if (type === 'enemy') {
       const D = waveD(progress);
       const pair = rnd() < cfg.enemy.pairChance * ramp(progress);
-      const hp = Math.min(MAX_RED_VISIBLE, hpFor(D * (pair ? 2 : 1), z));   // 雙群各佔一半；單群人數封頂（每人 1 血，畫得出來才算數）
+      // 伏擊：在 ambushDist 才現身，接觸窗口從 2.7s 縮到 dist/(8+3)；血量按短窗口算，D 值不變但反應時間變短
+      const ambush = T.ambushRoll && progress >= OPENING && rnd() < cfg.enemy.ambushChance;   // 已釋出模型沒有這一次亂數（不能改變舊關卡的亂數序列）
+      const winMult = ambush ? (cfg.enemy.ambushDist / BULLET_RANGE) : 1;
+      const hp = Math.min(MAX_RED_VISIBLE, Math.max(T.hpMin, Math.round(hpFor(D * (pair ? TE.pairSplit : 1), z) * winMult)));   // 雙群各佔一半；單群人數封頂
       const x = (rnd()*2-1) * cfg.enemy.spread;
       const unitHp = 1;   // 每個紅兵 1 滴血：人數 = 血量
-      ev.push({ z, type:'enemy', x, hp, D:pair ? D*2 : D, pairD:pair ? D : null, P:powerAt(z), unitHp });
-      if (pair) ev.push({ z:z-5, type:'enemy', x:-x + (rnd()-0.5), hp, D:D*2, pairD:D, P:powerAt(z), unitHp });
+      ev.push({ z, type:'enemy', x, hp, D:pair ? D*TE.pairSplit : D, pairD:pair ? D : null, P:powerAt(z), unitHp, ambush });
+      if (pair) ev.push({ z:z-TE.pairZGap, type:'enemy', x:-x + (rnd()-0.5), hp, D:D*TE.pairSplit, pairD:D, P:powerAt(z), unitHp, ambush });
     } else if (type === 'miniboss') {
-      // 中 Boss 一拳 5 人：對峙前隊伍至少要有 3 拳的厚度，不夠就先補幾道門
-      while (expected < cfg.miniboss.punch * 3) { const v = Math.min(MAX_GATE_ADD, cfg.miniboss.punch * 3 - expected); ev.push({ z, type:'gate', op:'+', val:v }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(z); gateIdx++; z -= 7; }
-      z -= 12;   // 中 Boss 會往前走、對峙發生在牠出生點之前 5～10 單位：前面也留空，門不會卡在對峙位置
-      const Pm = powerAt(z), hpM = Math.round(Pm * APPROACH + Pm * (expected * cfg.miniboss.budget / cfg.miniboss.punch));
-      const so = expected * cfg.miniboss.budget / cfg.miniboss.punch;
-      ev.push({ z, type:'miniboss', x:(rnd()*2-1)*1.2, hp:hpM, D:(Pm * WINDOW) / hpM, P:Pm, standoff:+so.toFixed(1) });
-      expected = Math.max(1, expected - cfg.miniboss.punch * Math.floor(so)); snap(z - 30);   // 對峙每滿 1 秒挨一拳（floor），之後的波用扣完的人數算
-      z -= 36;   // 中 Boss 之後留一段空地：對峙發生在牠往前走的位置，後面的門和敵群都要離得夠遠
+      // 中 Boss 前隊伍至少要有 minSquad 拳的厚度，不夠就先補幾道門
+      const need = cfg.miniboss.punch * (cfg.miniboss.minSquad || 3);
+      while (expected < need) { const v = Math.min(cfg.gate.maxAdd, need - expected); ev.push({ z, type:'gate', op:'+', val:v }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(z); gateIdx++; z -= TB.makeupGateStep; }
+      z -= TB.preGap;
+      // 對峙秒數量化到「整數拳 + 緩衝」；拳數不超過隊伍能扛的
+      const quant = SINGLE ? (x) => x : (x) => Math.min(Math.floor(x), Math.floor(expected * TB.maxLossFrac / cfg.miniboss.punch)) + TB.quantBuffer;
+      // split：接近階段用「露臉時」的戰力，對峙階段用「對峙點」的戰力；single（已釋出模型）：整段都用露臉戰力
+      const Pseen = powerAt(z), Pm = SINGLE ? Pseen : powerAt(z + TB.standoffOffset - HIT_DISTANCE), so = quant(expected * cfg.miniboss.budget / cfg.miniboss.punch);
+      const hpM = Math.round(Pseen * APPROACH + Pm * so);
+      const snapAt = SINGLE ? z - T.standoffSnapBack : z + TB.standoffOffset;
+      if (cfg.miniboss.twin) {
+        // 雙頭：接近火力幾乎全打在其中一隻，每隻只假設吃到 twinApproachShare 的接近火力 + so2 秒對峙
+        const so2 = quant(so / 2), h2 = Math.round(Pseen * APPROACH * TB.twinApproachShare + Pm * so2);
+        ev.push({ z, type:'miniboss', x:-TB.twinX, hp:h2, D:(Pm * WINDOW) / h2, P:Pm, standoff:+so2.toFixed(1), twin:true });
+        ev.push({ z:z-TB.twinZGap, type:'miniboss', x:TB.twinX, hp:h2, D:(Pm * WINDOW) / h2, P:Pm, standoff:+so2.toFixed(1), twin:true });
+        expected = Math.max(1, expected - cfg.miniboss.punch * Math.floor(so2)); snap(snapAt);   // 實測三組雙頭只挨 1、0、0 拳：只扣一輪
+      } else {
+        ev.push({ z, type:'miniboss', x:(rnd()*2-1)*TB.singleXSpread, hp:hpM, D:(Pm * WINDOW) / hpM, P:Pm, standoff:+so.toFixed(1) });
+        expected = Math.max(1, expected - cfg.miniboss.punch * Math.floor(so)); snap(snapAt);   // 扣人記在對峙點（single 模型：出生點後 30）
+      }
+      z -= TB.postGap;
     } else if (type === 'tire') {
       const prev = ev[ev.length-1];
-      if (prev && prev.type === 'enemy') z -= 6;      // 前一波是敵群：多留 6 單位，先清完才輪到打輪胎
+      if (prev && prev.type === 'enemy') z -= TT.enemyGap;
       let reward;
       if (!weaponDone && progress >= cfg.tire.weaponAt) { reward = { op:'w' }; weaponDone = true; }
       else reward = { op:'r', val:cfg.tire.rateVal };
       const D = waveD(progress) * cfg.tire.dMult;
-      ev.push({ z, type:'tire', x:(rnd()*2-1)*1.8, hp:hpFor(D, z), reward, D, P:powerAt(z) });
+      const tx = cfg.tire.edge ? (rnd() < 0.5 ? -1 : 1) * (TT.edgeX + rnd()*TT.edgeXJitter) : (rnd()*2-1)*TT.centerSpread;
+      ev.push({ z, type:'tire', x:tx, hp:hpFor(D, z), reward, D, P:powerAt(z) });
       if (reward.op === 'w') tierMult = 3; else rateMult *= 1 + reward.val/100;
-      snap(z - 14);   // 輪胎通常在快走到時才打爆、獎勵還要飛過來：估算延後 14 單位才算擁有
+      snap(z - (cfg.tire.edge ? TT.rewardDelayEdge : TT.rewardDelay));
+      if (cfg.tire.edge) z -= TT.edgeAfterGap;
     }
     z -= cfg.spacing.min + rnd() * (cfg.spacing.max - cfg.spacing.min);
   }
-  // Boss 一拳 15 人：Boss 前隊伍至少要有 2 拳的厚度
-  { let zz = bossZ + 18; while (expected < cfg.boss.punch * 2) { const v = Math.min(MAX_GATE_ADD, cfg.boss.punch * 2 - expected); ev.push({ z:zz, type:'gate', op:'+', val:v }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(zz); zz -= 7; } }
+  // Boss 前隊伍至少要有幾拳的厚度：補門排在所有事件之後、Boss 跟著往後推
+  let bossZ2 = bossZ;
+  {
+    const lastEv = ev[ev.length - 1], lastZ = Math.min(...ev.map(e => e.z));
+    let zz = T.makeupFromBossGap ? bossZ + T.bossGap : Math.min(bossZ + T.bossGap, lastZ - (lastEv && lastEv.type === 'miniboss' ? TB.tailGapAfterMini : TB.tailGap));
+    const needB = Math.round(cfg.boss.punch * (cfg.id > BASE_LEVELS ? TB.bossNeedPunchesLate : TB.bossNeedPunches));
+    while (expected < needB) { const v = Math.min(cfg.gate.maxAdd, needB - expected); ev.push({ z:zz, type:'gate', op:'+', val:v }); expected = Math.min(MAX_SOLDIERS, expected + v); snap(zz); zz -= TB.makeupGateStep; if (!T.makeupFromBossGap) bossZ2 = Math.max(-(MAX_LEN - 30), zz - TB.bossPushBack); }
+  }
   const maxEnemy = Math.max(0, ...ev.filter(e => e.type === 'enemy').map(e => e.hp));
-  const Pb = powerAt(bossZ), standoff = Math.max(cfg.boss.minStandoff, expected * cfg.boss.budget / cfg.boss.punch);
-  const hpB = Math.round(Math.max(Pb * APPROACH + Pb * standoff, maxEnemy * 1.2));
-  ev.push({ z:bossZ, type:'boss', x:-0.5, hp:hpB, D:(Pb * WINDOW) / hpB, P:Pb, standoff:+standoff.toFixed(1) });
-  return { events:ev, endZ:bossZ - 6 };
+  const PbSeen = powerAt(bossZ2), Pb = SINGLE ? PbSeen : powerAt(bossZ2 + TB.standoffOffset - HIT_DISTANCE);
+  const rawStandoff = Math.max(cfg.boss.minStandoff, expected * cfg.boss.budget / cfg.boss.punch);
+  const kBoss = Math.min(Math.floor(rawStandoff), Math.floor(expected * TB.maxLossFrac / cfg.boss.punch));
+  const standoff = SINGLE ? rawStandoff : Math.max(0, kBoss) + TB.quantBuffer;
+  const hpB = Math.round(Math.max(PbSeen * APPROACH + Pb * standoff, maxEnemy * TB.hpVsMaxEnemy));
+  ev.push({ z:bossZ2, type:'boss', x:-0.5, hp:hpB, D:(Pb * WINDOW) / hpB, P:Pb, standoff:+standoff.toFixed(1) });
+  return { events:ev, endZ:bossZ2 - 6 };
 }
 
 // 難度報表：印出每一波的 D，方便調參（開 console 看）
@@ -358,6 +493,11 @@ const belt = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.12, bridgeLen), new THR
 belt.position.set(GATE_X, 0.06, -MAX_LEN/2 + 10); belt.receiveShadow = true; scene.add(belt);
 const beltStripes = new THREE.InstancedMesh(new THREE.BoxGeometry(2.1, 0.03, 0.25), new THREE.MeshBasicMaterial({ color:0x9cc4ff }), Math.ceil(bridgeLen/1.2)+2);
 { const m = new THREE.Matrix4(); let i = 0; for (let z = 10; z > -MAX_LEN; z -= 1.2) { m.setPosition(GATE_X, 0.14, z); beltStripes.setMatrixAt(i++, m); } scene.add(beltStripes); }
+// 左側輸送帶（雙線關卡用；平時隱藏）
+const beltL = belt.clone(); beltL.position.x = -GATE_X; scene.add(beltL);
+const beltStripesL = new THREE.InstancedMesh(beltStripes.geometry, beltStripes.material, beltStripes.count);
+{ const m = new THREE.Matrix4(); let i = 0; for (let z = 10; z > -MAX_LEN; z -= 1.2) { m.setPosition(-GATE_X, 0.14, z); beltStripesL.setMatrixAt(i++, m); } scene.add(beltStripesL); }
+beltL.visible = beltStripesL.visible = false;
 
 /* ============================================================
    小兵：多部件 InstancedMesh 角色（頭盔、頭、軀幹、腰帶、雙腿+靴子、雙臂、步槍、背包）
@@ -651,14 +791,16 @@ function buildLevel() {
   for (let i = flyers.length-1; i >= 0; i--) { disposeObject(flyers[i].sp); flyers.splice(i, 1); }
   for (let i = pops.length-1; i >= 0; i--) { disposeObject(pops[i].sp); pops.splice(i, 1); }
   for (let i = dmgPops.length-1; i >= 0; i--) { disposeObject(dmgPops[i].sp); dmgPops.splice(i, 1); }
-  const gen = generateLevel(getLevel(CUR)); LEVEL = gen.events; END_Z = gen.endZ;
+  const cfgL = getLevel(CUR); const gen = generateLevel(cfgL); LEVEL = gen.events; END_Z = gen.endZ;
+  beltL.visible = beltStripesL.visible = !!cfgL.gate.dual;   // 雙線關卡才顯示左側輸送帶
   for (const e of LEVEL) {
     const o = { ...e, alive:true, mesh:new THREE.Group() };
     if (e.type === 'gate') {
       const mat = e.op === 'w' ? laserGateMat : e.op === 'r' ? rateGateMat : e.op === '-' ? debuffGateMat.clone() : gateMat;
       const g = new THREE.Mesh(gateGeo, mat); g.position.y = 0.8; o.mesh.add(g); o.gateMesh = g;
       const lb = makeLabel(gateText(e), gateColor(e.op)); lb.position.y = 0.85; lb.scale.set(1.7,0.85,1); o.mesh.add(lb); o.label = lb;
-      o.mesh.position.set(GATE_X, 0, e.z); o.x = GATE_X; o.radius = 1.0;
+      const gx = (e.side || 1) * GATE_X;
+      o.mesh.position.set(gx, 0, e.z); o.x = gx; o.radius = 1.0;
     } else if (e.type === 'enemy') {
       o.maxHp = e.hp; o.radius = Math.min(0.38*Math.sqrt(Math.min(e.hp, MAX_RED_VISIBLE)) + 0.4, 3.4);
       // 紅軍也是獨立單位：N 個人平分這群的血量。每個人有自己的座位偏移，死了就消失、不重排
@@ -851,7 +993,7 @@ const $ = id => document.getElementById(id);
 function reset(levelNo) {
   if (levelNo) CUR = levelNo;
   const cfg = getLevel(CUR);
-  Object.assign(S, { running:true, over:false, t:0, n:1, x:0, z:0, targetX:0, tier:1, rate:BASE_RATE, fireCd:0, bossHp:0, boss:null, shake:0, blocked:false, dlog:[], units:[{ i:0, phase:0 }], stats:{ red:0, mini:0, miniHp:0, tire:0, tireHp:0, bossHp:0 }, speed:cfg.speed, charge:cfg.enemy.charge });
+  Object.assign(S, { running:true, over:false, t:0, n:1, x:0, z:0, targetX:0, tier:1, rate:BASE_RATE, fireCd:0, bossHp:0, boss:null, shake:0, blocked:false, dlog:[], units:[{ i:0, phase:0 }], stats:{ red:0, mini:0, miniHp:0, tire:0, tireHp:0, bossHp:0 }, speed:cfg.speed, charge:cfg.enemy.charge, ambushDist:cfg.enemy.ambushDist });
   $('lvl').textContent = `LV ${cfg.id} · ${cfg.name}`;
   SFX.bgmStart();
   bullets.length = 0;
@@ -962,7 +1104,7 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 // D 值歷史：每個威脅「露臉」時記錄設計 D vs 實際 D（用當下真實的人數/射速/武器），門則記錄吃到或錯過
-function actualD(hp) { return (S.n * S.rate * (S.tier === 2 ? 3 : 1) * 2.7) / Math.max(1, hp); }
+function actualD(hp, win = 2.7) { return (S.n * S.rate * (S.tier === 2 ? 3 : 1) * win) / Math.max(1, hp); }
 function dlog(line) { S.dlog.push(`${Math.round(-S.z / -END_Z * 100).toString().padStart(3)}%  t=${S.t.toFixed(1).padStart(5)}s  ${line}`); }
 function playerRadius() { return 0.38*Math.sqrt(S.n) + 0.3; }
 // 自動瞄準：在射程內、已露臉的威脅中挑最近的一個。減益門只在隊伍 x 範圍和門重疊時才列入（表示玩家刻意要打它）
@@ -973,6 +1115,7 @@ function pickAim() {
     const oz = o.mesh.position.z, ox = o.mesh.position.x, dz = S.z - oz;
     if (dz <= 0 || dz > HIT_DISTANCE) continue;
     if (o.brute && !o.landed) continue;
+    if (o.ambush && !o.revealed) continue;
     if (o.type === 'gate') { if (!(o.op === '-' && o.val < DEBUFF_CAP)) continue; if (Math.abs(ox - S.x) > o.radius + playerRadius()*0.6) continue; }
     const front = o.type === 'enemy' ? oz + (o.rz || 0) : oz;
     const d = Math.hypot(ox - S.x, S.z - front);
@@ -1042,6 +1185,7 @@ function step(dt) {
     for (const o of targets) {
       const oz = o.mesh.position.z, ox = o.mesh.position.x;
       if (S.z - oz > HIT_DISTANCE) continue;   // 還在霧裡：不可被擊中
+      if (o.ambush && !o.revealed) continue;     // 伏擊敵群現身前不可被擊中
       if (o.brute && !o.landed) continue;        // Boss 登場落地前無敵
       if (o.type === 'enemy') {
         if (Math.abs(b.z - oz) > o.rz || Math.abs(b.x - ox) > o.rx) continue;     // 先用隊形橢圓粗篩
@@ -1068,7 +1212,7 @@ function step(dt) {
     const oz = o.mesh.position.z, ox = o.mesh.position.x;
     if (o.type === 'enemy') {
       // 進入視野後往玩家跑
-      if (oz - S.z > -26 && !S.blocked) { o.mesh.position.z += S.charge*dt; o.mesh.position.x += (S.x - ox) * 0.3 * dt; }   // 對峙/近戰中不推進
+      if (oz - S.z > -26 && !S.blocked && !(o.ambush && !o.revealed)) { o.mesh.position.z += S.charge*dt; o.mesh.position.x += (S.x - ox) * 0.3 * dt; }   // 對峙/近戰中不推進
       // 隊形是沿 z 拉長的橢圓：碰撞用實際的長寬，不用圓
       if (o.units.length) {   // 實際還在的人的範圍
         let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9;
@@ -1078,13 +1222,15 @@ function step(dt) {
       const hw = Math.min(ENEMY_HALF_W, o.rx);
       o.mesh.position.x = THREE.MathUtils.clamp(o.mesh.position.x, -BRIDGE_HALF + hw + 0.3, BRIDGE_HALF - hw - 0.3);
     }
+    // 伏擊：在 ambushDist 才現身（之前不畫、不可打、不推進）
+    if (o.ambush && !o.revealed) { if (S.z - oz <= S.ambushDist) { o.revealed = true; spawnDust(ox, oz, 2.0); SFX.melee(); } else continue; }
     // 露臉時記一筆 D
-    if (o.D != null && !o.seen && S.z - oz <= HIT_DISTANCE) {
-      o.seen = true; const tag = o.type === 'boss' ? 'BOSS' : o.type === 'miniboss' ? 'MINI' : o.type === 'tire' ? `TIRE(${o.reward.op === 'w' ? 'LZR' : '射速'})` : 'E';
-      dlog(`${(o.pairD ? tag + '×2' : tag).padEnd(10)} hp${String(Math.round(o.hp)).padStart(5)}${o.units ? `(${o.units.length}人)` : ''}  設計D ${o.D.toFixed(2)}${o.pairD ? `(波${o.pairD.toFixed(2)})` : ''}${o.standoff != null ? `(預期對峙${o.standoff}s)` : ''}  實際D ${actualD(o.hp).toFixed(2)}  n=${S.n} rate=${S.rate.toFixed(2)} ${S.tier === 2 ? 'LZR' : 'RIFLE'}`);
+    if (o.D != null && !o.seen && S.z - oz <= (o.ambush ? S.ambushDist : HIT_DISTANCE)) {
+      o.seen = true; const tag = o.type === 'boss' ? 'BOSS' : o.type === 'miniboss' ? (o.twin ? 'MINI(雙)' : 'MINI') : o.type === 'tire' ? `TIRE(${o.reward.op === 'w' ? 'LZR' : '射速'})` : (o.ambush ? 'E(伏擊)' : 'E');
+      dlog(`${(o.pairD ? tag + '×2' : tag).padEnd(10)} hp${String(Math.round(o.hp)).padStart(5)}${o.units ? `(${o.units.length}人)` : ''}  設計D ${o.D.toFixed(2)}${o.pairD ? `(波${o.pairD.toFixed(2)})` : ''}${o.standoff != null ? `(預期對峙${o.standoff}s)` : ''}  實際D ${actualD(o.hp, o.ambush ? 2.7 * S.ambushDist / BULLET_RANGE : 2.7).toFixed(2)}  n=${S.n} rate=${S.rate.toFixed(2)} ${S.tier === 2 ? 'LZR' : 'RIFLE'}`);
     }
     // 門錯過了（走過去還活著）
-    if (o.type === 'gate' && !o.seen && oz > S.z + 1.5) { o.seen = true; dlog(`GATE ${gateText(o).padEnd(6)} 錯過  n=${S.n}`); }
+    if (o.type === 'gate' && !o.seen && oz > S.z + 1.5) { o.seen = true; dlog(`GATE ${gateText(o).padEnd(6)} ${o.side < 0 ? '(左) ' : ''}錯過  n=${S.n}`); }
     const touching = o.brute && S.t - (o.contactT ?? -9) < 0.15;   // 上一幀有接觸就停下
     if (o.type === 'miniboss' && o.landed && !touching) o.mesh.position.z += 1.5*dt;
     if (o.type === 'boss' && S.z < oz + 28) {
@@ -1233,7 +1379,7 @@ function render() {
   // 敵群：把所有活著的 enemy 塞進同一組 instanced mesh
   let idx = 0;
   for (const o of objects) {
-    if (!o.alive || o.type !== 'enemy') continue;
+    if (!o.alive || o.type !== 'enemy' || (o.ambush && !o.revealed)) continue;
     for (const u of o.units) { if (idx >= red.max) break; red.set(idx++, o.mesh.position.x+u.x, o.mesh.position.z+u.z, S.t, u.phase); }
   }
   red.commit(idx);
@@ -1276,7 +1422,7 @@ function render() {
   for (let i = 0; i < bullets.length; i++) { const b = bullets[i]; _m.makeRotationY(Math.atan2(b.vx, -b.vz)).setPosition(b.x, 0.55, b.z); bulletMesh.setMatrixAt(i, _m); }   // 子彈朝飛行方向
   bulletMesh.count = bullets.length; bulletMesh.instanceMatrix.needsUpdate = true;
   // 輸送帶滾動
-  beltStripes.position.z = (S.t * 2.5) % 1.2;
+  beltStripes.position.z = beltStripesL.position.z = (S.t * 2.5) % 1.2;
   // 相機：跟隨玩家，稍微前傾；受擊時抖動
   const sh = S.shake > 0 ? (Math.random()-0.5)*Math.min(1.2, 0.25 + S.shake*1.2) : 0;
   const shy = S.shake > 0.3 ? (Math.random()-0.5)*S.shake*0.8 : 0;
@@ -1295,25 +1441,37 @@ function render() {
 addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 // 關卡選單：10×10 格，只有已解鎖的可以按
 let PICK = 1;
+let RANK = 0;   // 目前頁籤（階級索引）
 function renderGrid() {
   PICK = Math.min(PICK, UNLOCKED);
+  RANK = Math.max(0, Math.min(RANKS.length - 1, Math.floor((PICK - 1) / LEVELS_PER_RANK)));
+  const bestOf = (n) => { try { return +localStorage.getItem('finalWar.best.' + n) || 0; } catch (e) { return 0; } };
+  // 頁籤：前一階級最後一關過了（UNLOCKED ≥ from）才開放
+  const tabs = $('tabs'); tabs.innerHTML = '';
+  RANKS.forEach((r, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = r.name;
+    const locked = UNLOCKED < r.from;
+    b.className = 'tab' + (i === RANK ? ' on' : '') + (locked ? ' locked' : ''); b.disabled = locked;
+    b.onclick = () => { PICK = Math.min(UNLOCKED, r.from); renderGrid(); };
+    tabs.appendChild(b);
+  });
+  const r = RANKS[RANK];
   const g = $('grid'); g.innerHTML = '';
-  for (let n = 1; n <= TOTAL_LEVELS; n++) {
+  for (let n = r.from; n <= r.to; n++) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
-    let bv = 0; try { bv = +localStorage.getItem('finalWar.best.' + n) || 0; } catch (e) {}
+    const bv = bestOf(n);
     b.className = 'cell' + (n > UNLOCKED ? ' locked' : '') + (n === PICK ? ' sel' : '') + (bv ? ' done' : '');
     if (bv) b.title = `最高分 ${bv.toLocaleString()}`;
     b.disabled = n > UNLOCKED;
-    b.onclick = () => { PICK = n; $('btnMenu').onclick = () => { scoreTimer.forEach(clearTimeout); scoreTimer = []; $('result').style.display = 'none'; PICK = S.won ? Math.min(TOTAL_LEVELS, CUR + 1) : CUR; renderGrid(); $('start').style.display = 'block'; };
-renderGrid(); };
+    b.onclick = () => { PICK = n; renderGrid(); };
     g.appendChild(b);
   }
   $('pickName').textContent = `LV ${PICK} · ${getLevel(PICK).name}`;
-  // 分數紀錄
-  const bestOf = (n) => { try { return +localStorage.getItem('finalWar.best.' + n) || 0; } catch (e) { return 0; } };
+  // 分數紀錄：本關最高分、本階級已通關、全關卡累計
   const b = bestOf(PICK); $('recBest').textContent = b ? b.toLocaleString() : '—';
-  let cleared = 0, total = 0; for (let n = 1; n <= TOTAL_LEVELS; n++) { const v = bestOf(n); if (v) { cleared++; total += v; } }
-  $('recCleared').textContent = `${cleared} / ${TOTAL_LEVELS}`; $('recTotal').textContent = total.toLocaleString();
+  let clearedRank = 0, total = 0;
+  for (let n = 1; n <= TOTAL_LEVELS; n++) { const v = bestOf(n); if (v) { total += v; if (n >= r.from && n <= r.to) clearedRank++; } }
+  $('recCleared').textContent = `${clearedRank} / ${r.to - r.from + 1}`; $('recTotal').textContent = total.toLocaleString();
 }
 $('btnStart').onclick = () => { SFX.init(); reset(PICK); };
 $('btnRetry').onclick = () => {
